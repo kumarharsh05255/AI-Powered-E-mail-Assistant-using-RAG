@@ -1,4 +1,7 @@
+
 import os
+import re
+import html
 import base64
 from email.mime.text import MIMEText
 
@@ -11,8 +14,10 @@ load_dotenv()
 
 
 def get_gmail_service():
-    # Scopes are stored comma-separated in .env
-    scopes = os.getenv("GOOGLE_OAUTH_SCOPES", "").split(",")
+    scopes = os.getenv(
+        "GOOGLE_OAUTH_SCOPES",
+        "",
+    ).split(",")
 
     credentials = Credentials(
         token=None,
@@ -23,72 +28,116 @@ def get_gmail_service():
         scopes=scopes,
     )
 
-    # Creates the Gmail API client used by the other functions
-    return build(
-        "gmail",
-        "v1",
-        credentials=credentials,
+    return build("gmail", "v1", credentials=credentials)
+
+
+def decode_body(data):
+    if not data:
+        return ""
+
+    try:
+        padding = "=" * (-len(data) % 4)
+
+        return base64.urlsafe_b64decode(
+            data + padding
+        ).decode("utf-8", errors="ignore")
+
+    except Exception:
+        return ""
+
+
+def html_to_text(content):
+    content = re.sub(
+        r"<script.*?>.*?</script>|<style.*?>.*?</style>|<!--.*?-->",
+        "",
+        content,
+        flags=re.DOTALL | re.IGNORECASE,
     )
 
+    content = re.sub(
+        r"<br\s*/?>|</(p|div|li|tr|h[1-6])>",
+        "\n",
+        content,
+        flags=re.IGNORECASE,
+    )
 
-def get_email_body(payload):
-    # Some emails store the body directly in the main payload
+    content = re.sub(r"<[^>]+>", "", content)
+    content = html.unescape(content)
+
+    content = re.sub(r"[ \t]+", " ", content)
+    content = re.sub(r" *\n *", "\n", content)
+    content = re.sub(r"\n{3,}", "\n\n", content)
+
+    return content.strip()
+
+
+def find_body_parts(payload):
+    plain_parts = []
+    html_parts = []
+
+    mime_type = payload.get("mimeType", "")
     body_data = payload.get("body", {}).get("data")
 
     if body_data:
-        return base64.urlsafe_b64decode(
-            body_data
-        ).decode(
-            "utf-8",
-            errors="ignore",
-        )
+        decoded = decode_body(body_data)
 
-    # Multipart emails may contain the text body inside nested parts
+        if mime_type == "text/plain":
+            plain_parts.append(decoded)
+
+        elif mime_type == "text/html":
+            html_parts.append(decoded)
+
     for part in payload.get("parts", []):
-        if part.get("mimeType") == "text/plain":
-            data = part.get("body", {}).get("data")
+        child_plain, child_html = find_body_parts(part)
 
-            if data:
-                return base64.urlsafe_b64decode(
-                    data
-                ).decode(
-                    "utf-8",
-                    errors="ignore",
-                )
+        plain_parts.extend(child_plain)
+        html_parts.extend(child_html)
 
-        # Recursively search nested multipart sections
-        nested_body = get_email_body(part)
-
-        if nested_body:
-            return nested_body
-
-    return ""
+    return plain_parts, html_parts
 
 
-def parse_email(email_data):
-    headers = email_data["payload"].get("headers", [])
-
-    # Convert Gmail's header list into an easier dictionary
-    header_values = {
+def get_header_values(headers):
+    return {
         header["name"].lower(): header["value"]
         for header in headers
     }
 
+
+def parse_email(email_data):
+    payload = email_data["payload"]
+
+    headers = get_header_values(
+        payload.get("headers", [])
+    )
+
+    # Extract MIME content only once
+    plain_parts, html_parts = find_body_parts(payload)
+
+    # Prefer plain text; use HTML if plain text is unavailable
+    if plain_parts:
+        body = "\n".join(plain_parts).strip()
+    elif html_parts:
+        body = html_to_text("\n".join(html_parts))
+    else:
+        body = ""
+
+    html_body = "\n".join(html_parts).strip()
+
     return {
         "id": email_data["id"],
         "thread_id": email_data["threadId"],
-        "sender": header_values.get("from", ""),
-        "subject": header_values.get("subject", "No Subject"),
-        "date": header_values.get("date", ""),
+        "sender": headers.get("from", ""),
+        "subject": headers.get("subject", "No Subject"),
+        "date": headers.get("date", ""),
         "labels": email_data.get("labelIds", []),
-        "body": get_email_body(email_data["payload"]),
+        "body": body,
+        "html_body": html_body,
     }
 
 
 def fetch_emails(limit=10):
     service = get_gmail_service()
 
-    # Gmail first returns message IDs, then we fetch each full message
     result = service.users().messages().list(
         userId="me",
         maxResults=limit,
@@ -104,15 +153,12 @@ def fetch_emails(limit=10):
             format="full",
         ).execute()
 
-        emails.append(
-            parse_email(email_data)
-        )
+        emails.append(parse_email(email_data))
 
     return emails
 
 
 def get_email(email_id):
-    # Fetch one specific email using its Gmail message ID
     service = get_gmail_service()
 
     email_data = service.users().messages().get(
@@ -127,37 +173,27 @@ def get_email(email_id):
 def send_reply(email_id, reply_text):
     service = get_gmail_service()
 
-    # Fetch the original email so the reply stays in the same Gmail thread
     original_email = service.users().messages().get(
         userId="me",
         id=email_id,
         format="full",
     ).execute()
 
-    headers = original_email["payload"].get(
-        "headers",
-        [],
+    headers = get_header_values(
+        original_email["payload"].get("headers", [])
     )
 
-    header_values = {
-        header["name"].lower(): header["value"]
-        for header in headers
-    }
-
-    sender = header_values.get("from", "")
-    subject = header_values.get("subject", "")
-    message_id = header_values.get("message-id", "")
+    sender = headers.get("from", "")
+    subject = headers.get("subject", "")
+    message_id = headers.get("message-id", "")
 
     if not subject.lower().startswith("re:"):
         subject = f"Re: {subject}"
 
-    # Build a standard email message containing the user-approved reply
     message = MIMEText(reply_text)
-
     message["To"] = sender
     message["Subject"] = subject
 
-    # These headers help Gmail recognize this as a reply
     if message_id:
         message["In-Reply-To"] = message_id
         message["References"] = message_id

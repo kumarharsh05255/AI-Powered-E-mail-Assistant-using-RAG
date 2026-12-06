@@ -1,3 +1,4 @@
+
 SYSTEM_PROMPT = """
 You are an AI Email Assistant.
 
@@ -59,64 +60,6 @@ Low:
 - Newsletter.
 - General update.
 - Routine communication requiring little or no action.
-
-Email:
-
-{email}
-"""
-
-
-SUMMARY_PROMPT = """
-Summarize the following email in 2-3 concise sentences.
-
-Email:
-
-{email}
-"""
-
-
-CLASSIFICATION_PROMPT = """
-Classify the following email.
-
-Return exactly these fields:
-
-{{
-    "urgency": "High",
-    "intent": "...",
-    "topic": "..."
-}}
-
-Rules:
-
-- urgency: Must be exactly "High", "Medium", or "Low".
-- intent: Describe what the sender wants or is trying to communicate.
-- topic: Identify the main subject or category of the email.
-
-Email:
-
-{email}
-"""
-
-
-SENTIMENT_PROMPT = """
-Analyze the sentiment and safety of the following email.
-
-Return exactly these fields:
-
-{{
-    "sentiment": "Positive",
-    "profanity": false,
-    "unsafe_content": false
-}}
-
-Rules:
-
-- sentiment: Must be exactly "Positive", "Neutral", or "Negative".
-- profanity: true only if the email contains profane, obscene, insulting,
-  or abusive language. Otherwise false.
-- unsafe_content: true if the email contains threats, harmful instructions,
-  dangerous requests, harassment, or other clearly unsafe content.
-  Otherwise false.
 
 Email:
 

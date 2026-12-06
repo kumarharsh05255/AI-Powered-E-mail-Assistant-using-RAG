@@ -1,606 +1,501 @@
-import os
 
 import requests
 import streamlit as st
-from dotenv import load_dotenv
+import streamlit.components.v1 as components
 
 
-load_dotenv()
+# FastAPI backend address
+BACKEND_URL = "http://127.0.0.1:8000"
 
 
-API_URL = os.getenv(
-    "BACKEND_URL",
-    "http://127.0.0.1:8000",
-)
-
-APP_NAME = os.getenv(
-    "APP_NAME",
-    "AI Powered Email Assistant",
-)
-
+# --------------------------------------------------
+# PAGE CONFIGURATION
+# --------------------------------------------------
 
 st.set_page_config(
-    page_title=APP_NAME,
-    page_icon="📧",
+    page_title="AI-Powered Email Assistant",
     layout="wide",
 )
 
-
-# -------------------------
-# Helper Functions
-# -------------------------
-
-def check_backend():
-    try:
-        response = requests.get(
-            f"{API_URL}/health",
-            timeout=5,
-        )
-
-        return response.ok
-
-    except requests.RequestException:
-        return False
+st.title("AI-Powered Email Assistant")
 
 
-def select_email(email):
-    # Clear old AI results when the user opens another email
-    st.session_state["selected_email"] = email
-    st.session_state.pop("analysis", None)
-    st.session_state.pop("draft_reply", None)
+# --------------------------------------------------
+# SESSION STATE
+# --------------------------------------------------
+
+# Preserve application data across Streamlit reruns
+
+if "emails" not in st.session_state:
+    st.session_state["emails"] = []
+
+if "search_results" not in st.session_state:
+    st.session_state["search_results"] = None
+
+if "view" not in st.session_state:
+    st.session_state["view"] = "inbox"
+
+if "selected_email_id" not in st.session_state:
+    st.session_state["selected_email_id"] = None
+
+if "show_analysis" not in st.session_state:
+    st.session_state["show_analysis"] = False
+
+if "reply_text" not in st.session_state:
+    st.session_state["reply_text"] = ""
 
 
-# -------------------------
-# Page Header
-# -------------------------
+# --------------------------------------------------
+# SIDEBAR: FETCH EMAILS
+# --------------------------------------------------
 
-st.title(APP_NAME)
-
-st.caption(
-    "Understand, prioritize, search, and reply to emails with AI."
-)
-
-
-# -------------------------
-# Sidebar
-# -------------------------
-
-st.sidebar.title("📧 Mail Assistant")
-
-
-if check_backend():
-    st.sidebar.success("Backend connected")
-else:
-    st.sidebar.error("Backend unavailable")
-
+st.sidebar.header("Email Controls")
 
 email_limit = st.sidebar.number_input(
-    "Emails to load",
+    "Emails to fetch",
     min_value=1,
-    max_value=50,
+    max_value=40,
     value=10,
 )
 
 
-# Load emails directly from Gmail
-if st.sidebar.button(
-    "Load Recent Emails",
-    use_container_width=True,
-):
+# Fetch recent emails from Gmail through FastAPI
+if st.sidebar.button("Fetch Recent Emails", use_container_width=True):
+
     try:
-        with st.spinner("Loading emails..."):
+        with st.spinner("Fetching emails..."):
+
             response = requests.get(
-                f"{API_URL}/emails",
-                params={
-                    "limit": email_limit,
-                },
-                timeout=30,
+                f"{BACKEND_URL}/emails",
+                params={"limit": email_limit},
+                timeout=300,
             )
 
-        if response.ok:
-            st.session_state["emails"] = response.json()
-            st.sidebar.success("Emails loaded")
+            response.raise_for_status()
 
-        else:
-            st.sidebar.error(
-                response.json().get(
-                    "detail",
-                    "Could not load emails",
-                )
+            emails = response.json().get("emails", [])
+
+            st.session_state["emails"] = emails
+            st.session_state["view"] = "inbox"
+            st.session_state["show_analysis"] = False
+
+            # Select the first email automatically
+            st.session_state["selected_email_id"] = (
+                emails[0]["id"] if emails else None
             )
 
-    except requests.RequestException:
-        st.sidebar.error(
-            "Could not connect to backend"
-        )
+            # Clear any previously generated reply
+            st.session_state["reply_text"] = ""
+
+        st.success("Emails fetched successfully.")
+
+    except requests.RequestException as error:
+        st.sidebar.error(f"Could not fetch emails: {error}")
 
 
-# Analyze + embed new emails into ChromaDB
-if st.sidebar.button(
-    "Sync Emails",
-    use_container_width=True,
-):
-    try:
-        with st.spinner(
-            "Analyzing and storing emails..."
-        ):
-            response = requests.post(
-                f"{API_URL}/sync-emails",
-                params={
-                    "limit": email_limit,
-                },
-                timeout=120,
-            )
-
-        if response.ok:
-            result = response.json()
-
-            st.sidebar.success(
-                f"Stored {result['stored']} | "
-                f"Skipped {result['skipped']}"
-            )
-
-        else:
-            st.sidebar.error(
-                response.json().get(
-                    "detail",
-                    "Sync failed",
-                )
-            )
-
-    except requests.RequestException:
-        st.sidebar.error(
-            "Could not connect to backend"
-        )
-
-
-# -------------------------
-# Semantic Search
-# -------------------------
+# --------------------------------------------------
+# SIDEBAR: SEMANTIC SEARCH
+# --------------------------------------------------
 
 st.sidebar.divider()
-
-st.sidebar.subheader("Semantic Search")
+st.sidebar.header("Semantic Search")
 
 search_query = st.sidebar.text_input(
     "Search your emails",
-    placeholder="e.g. leave requests",
+    placeholder="e.g. project updates",
 )
 
 
-if st.sidebar.button(
-    "Search",
-    use_container_width=True,
-):
+if st.sidebar.button("Search", use_container_width=True):
+
     if not search_query.strip():
-        st.sidebar.warning(
-            "Enter something to search."
-        )
+        st.sidebar.warning("Enter a search query.")
 
     else:
         try:
-            response = requests.get(
-                f"{API_URL}/search-emails",
-                params={
-                    "query": search_query,
-                    "top_k": 5,
-                },
-                timeout=30,
-            )
+            with st.spinner("Searching emails..."):
 
-            if response.ok:
-                st.session_state[
-                    "search_results"
-                ] = response.json()
-
-            else:
-                st.sidebar.error(
-                    "Search failed"
+                # Backend converts the query into an embedding
+                # and searches for similar emails in ChromaDB
+                response = requests.get(
+                    f"{BACKEND_URL}/search-emails",
+                    params={
+                        "query": search_query,
+                        "top_k": 5,
+                    },
+                    timeout=30,
                 )
 
-        except requests.RequestException:
-            st.sidebar.error(
-                "Could not connect to backend"
-            )
+                response.raise_for_status()
+
+                st.session_state["search_results"] = response.json()
+                st.session_state["view"] = "search"
+
+                # Clear the previous reply when changing views
+                st.session_state["reply_text"] = ""
+
+        except requests.RequestException as error:
+            st.sidebar.error(f"Search failed: {error}")
 
 
-# -------------------------
-# Search Results
-# -------------------------
+# --------------------------------------------------
+# MAIN PAGE LAYOUT
+# --------------------------------------------------
 
-if "search_results" in st.session_state:
-    st.subheader("🔎 Semantic Search Results")
+# Left: Email list
+# Right: Selected email and its AI features
 
-    results = st.session_state[
-        "search_results"
-    ]
-
-    documents = results.get(
-        "documents",
-        [[]],
-    )[0]
-
-    metadatas = results.get(
-        "metadatas",
-        [[]],
-    )[0]
-
-    distances = results.get(
-        "distances",
-        [[]],
-    )[0]
-
-    if not documents:
-        st.info(
-            "No indexed emails found. "
-            "Try syncing your emails first."
-        )
-
-    for document, metadata, distance in zip(
-        documents,
-        metadatas,
-        distances,
-    ):
-        with st.expander(
-            metadata.get(
-                "subject",
-                "No Subject",
-            )
-        ):
-            st.write(
-                "**From:**",
-                metadata.get(
-                    "sender",
-                    "",
-                ),
-            )
-
-            st.write(
-                "**Urgency:**",
-                metadata.get(
-                    "urgency",
-                    "",
-                ),
-            )
-
-            st.write(
-                "**Topic:**",
-                metadata.get(
-                    "topic",
-                    "",
-                ),
-            )
-
-            st.write(document)
-
-            st.caption(
-                f"Vector distance: "
-                f"{distance:.3f}"
-            )
+left_column, right_column = st.columns([0.35, 0.65])
 
 
-    st.divider()
+# ==================================================
+# INBOX VIEW
+# ==================================================
 
+if st.session_state["view"] == "inbox":
 
-# -------------------------
-# Inbox + Email Preview
-# -------------------------
-
-if "emails" not in st.session_state:
-    st.info(
-        "👈 Click **Load Recent Emails** "
-        "to open your inbox."
-    )
-
-else:
     emails = st.session_state["emails"]
 
-    inbox_column, email_column = st.columns(
-        [1, 2],
-        gap="large",
-    )
+    # --------------------------------------------------
+    # LEFT COLUMN: EMAIL LIST
+    # --------------------------------------------------
 
+    with left_column:
 
-    # -------------------------
-    # Inbox
-    # -------------------------
-
-    with inbox_column:
         st.subheader("Inbox")
 
-        st.caption(
-            f"{len(emails)} recent emails"
-        )
+        if not emails:
+            st.info("Fetch your recent emails to get started.")
 
         for email in emails:
+
+            analysis = email.get("analysis", {})
+
+            # Display each email as a separate card
             with st.container(border=True):
-                subject = (
-                    email["subject"]
-                    or "No Subject"
-                )
 
                 st.markdown(
-                    f"**{subject}**"
+                    f"**{email.get('sender', 'Unknown sender')}**"
+                )
+
+                st.caption(email.get("subject", "No Subject"))
+
+                # Display AI-generated summary as an email preview
+                st.write(
+                    analysis.get(
+                        "summary",
+                        email.get("body", "")[:200],
+                    )
                 )
 
                 st.caption(
-                    email["sender"]
+                    f"{analysis.get('topic', '')} • "
+                    f"{analysis.get('sentiment', '')}"
                 )
 
-                preview = (
-                    email["body"]
-                    .replace("\n", " ")
-                    [:120]
-                )
-
-                if preview:
-                    st.write(
-                        preview + "..."
-                    )
-
+                # Select an email for the right panel
                 if st.button(
                     "Open",
                     key=f"open_{email['id']}",
                     use_container_width=True,
                 ):
-                    select_email(email)
-                    st.rerun()
+                    st.session_state["selected_email_id"] = email["id"]
+                    st.session_state["show_analysis"] = False
+                    st.session_state["reply_text"] = ""
 
+    # --------------------------------------------------
+    # RIGHT COLUMN: SELECTED EMAIL
+    # --------------------------------------------------
 
-    # -------------------------
-    # Selected Email
-    # -------------------------
+    with right_column:
 
-    with email_column:
+        # Find the selected email using its Gmail ID
+        selected_email = next(
+            (
+                email
+                for email in emails
+                if email["id"] == st.session_state["selected_email_id"]
+            ),
+            None,
+        )
 
-        if "selected_email" not in st.session_state:
-            st.subheader("Select an email")
+        if selected_email:
 
-            st.write(
-                "Choose an email from the inbox "
-                "to preview and analyze it."
-            )
+            st.subheader("Message")
 
-        else:
-            email = st.session_state[
-                "selected_email"
-            ]
-
-            st.subheader(
-                email["subject"]
-                or "No Subject"
-            )
-
-            st.write(
-                f"**From:** {email['sender']}"
-            )
-
-            st.caption(
-                email["date"]
-            )
+            st.markdown(f"**From:** {selected_email.get('sender', '')}")
+            st.markdown(f"**Subject:** {selected_email.get('subject', '')}")
+            st.caption(selected_email.get("date", ""))
 
             st.divider()
 
-            st.markdown("### Message")
+            # Display original HTML email
+            html_body = selected_email.get("html_body", "").strip()
 
-            st.write(
-                email["body"]
-                or "No readable text body found."
-            )
-
-
-            # -------------------------
-            # AI Analysis
-            # -------------------------
+            if html_body:
+                components.html(
+                    html_body,
+                    height=750,
+                    scrolling=True,
+                )
+            else:
+                st.text(selected_email.get("body", ""))
 
             st.divider()
 
-            st.markdown("### AI Analysis")
+            # --------------------------------------------------
+            # AI EMAIL ANALYSIS
+            # --------------------------------------------------
 
+            # Analysis is generated by the backend during fetching.
+            # This button displays the analysis already stored with the email.
             if st.button(
                 "Analyze Email",
                 use_container_width=True,
             ):
-                try:
-                    with st.spinner(
-                        "Analyzing email..."
-                    ):
-                        response = requests.get(
-                            f"{API_URL}/analyze/"
-                            f"{email['id']}",
-                            timeout=60,
-                        )
+                st.session_state["show_analysis"] = True
 
-                    if response.ok:
-                        st.session_state[
-                            "analysis"
-                        ] = response.json()
+            if st.session_state["show_analysis"]:
 
-                    else:
-                        st.error(
-                            "Email analysis failed."
-                        )
+                analysis = selected_email.get("analysis", {})
 
-                except requests.RequestException:
-                    st.error(
-                        "Could not connect "
-                        "to backend."
+                st.subheader("AI Email Analysis")
+
+                st.markdown("**Summary**")
+                st.write(analysis.get("summary", "Not available"))
+
+                col1, col2 = st.columns(2)
+
+                with col1:
+
+                    st.markdown("**Urgency**")
+                    st.write(analysis.get("urgency", "Not available"))
+
+                    st.markdown("**Intent**")
+                    st.write(analysis.get("intent", "Not available"))
+
+                    st.markdown("**Topic**")
+                    st.write(analysis.get("topic", "Not available"))
+
+                with col2:
+
+                    st.markdown("**Sentiment**")
+                    st.write(analysis.get("sentiment", "Not available"))
+
+                    st.markdown("**Profanity Detection**")
+                    st.write(analysis.get("profanity", "Not available"))
+
+                    st.markdown("**Unsafe Content Detection**")
+                    st.write(
+                        analysis.get("unsafe_content", "Not available")
                     )
-
-
-            if "analysis" in st.session_state:
-                analysis = st.session_state[
-                    "analysis"
-                ]
-
-                col1, col2, col3 = st.columns(3)
-
-                col1.metric(
-                    "Urgency",
-                    analysis.get(
-                        "urgency",
-                        "-",
-                    ),
-                )
-
-                col2.metric(
-                    "Sentiment",
-                    analysis.get(
-                        "sentiment",
-                        "-",
-                    ),
-                )
-
-                col3.metric(
-                    "Topic",
-                    analysis.get(
-                        "topic",
-                        "-",
-                    ),
-                )
-
-                st.write(
-                    "**Summary:**",
-                    analysis.get(
-                        "summary",
-                        "",
-                    ),
-                )
-
-                st.write(
-                    "**Intent:**",
-                    analysis.get(
-                        "intent",
-                        "",
-                    ),
-                )
-
-                safety1, safety2 = st.columns(2)
-
-                profanity = analysis.get(
-                    "profanity",
-                    False,
-                )
-
-                unsafe = analysis.get(
-                    "unsafe_content",
-                    False,
-                )
-
-                safety1.write(
-                    "**Profanity:**",
-                    "⚠️ Detected"
-                    if profanity
-                    else "✅ Not detected",
-                )
-
-                safety2.write(
-                    "**Unsafe Content:**",
-                    "⚠️ Detected"
-                    if unsafe
-                    else "✅ Not detected",
-                )
-
-
-            # -------------------------
-            # AI Reply
-            # -------------------------
 
             st.divider()
 
-            st.markdown("### AI Reply")
+            # --------------------------------------------------
+            # RAG: GENERATE REPLY
+            # --------------------------------------------------
 
+            st.subheader("AI Reply Assistant")
+
+            # Generate a reply using relevant historical emails
             if st.button(
-                "Generate AI Reply",
+                "Generate Reply",
                 use_container_width=True,
             ):
+
                 try:
-                    with st.spinner(
-                        "Generating reply..."
-                    ):
+                    with st.spinner("Generating AI reply..."):
+
+                        # Request a streamed reply from the RAG endpoint
                         response = requests.get(
-                            f"{API_URL}/generate-reply/"
-                            f"{email['id']}",
-                            timeout=60,
+                            f"{BACKEND_URL}/generate-reply/{selected_email['id']}",
+                            stream=True,
+                            timeout=180,
                         )
 
-                    if response.ok:
-                        result = response.json()
+                        response.raise_for_status()
 
-                        st.session_state[
-                            "draft_reply"
-                        ] = result["reply"]
+                        response.encoding = "utf-8"
 
-                    else:
-                        st.error(
-                            "Could not generate reply."
-                        )
+                        # Read and display generated text as it arrives
+                        def stream_reply():
 
-                except requests.RequestException:
-                    st.error(
-                        "Could not connect "
-                        "to backend."
-                    )
+                            for chunk in response.iter_content(
+                                chunk_size=1024,
+                                decode_unicode=True,
+                            ):
+                                if chunk:
+                                    yield chunk
+
+                        generated_reply = st.write_stream(stream_reply())
+
+                        # Save the generated reply so it remains
+                        # available in the editable text area
+                        st.session_state["reply_text"] = generated_reply
+
+                        response.close()
+
+                except requests.RequestException as error:
+                    st.error(f"Reply generation failed: {error}")
+
+            # Allow the user to review and edit the generated reply
+            reply_text = st.text_area(
+                "Edit your reply before sending",
+                key="reply_text",
+                height=200,
+                placeholder="Generate a reply or write your own...",
+            )
+
+            # --------------------------------------------------
+            # SEND REPLY THROUGH GMAIL
+            # --------------------------------------------------
+
+            if st.button(
+                "Send Reply",
+                use_container_width=True,
+            ):
+
+                if not reply_text.strip():
+                    st.warning("Please enter a reply before sending.")
+
+                else:
+                    try:
+                        with st.spinner("Sending reply..."):
+
+                            # Backend sends the reply in the original Gmail thread
+                            response = requests.post(
+                                f"{BACKEND_URL}/send-reply/{selected_email['id']}",
+                                params={
+                                    "reply_text": reply_text,
+                                },
+                                timeout=60,
+                            )
+
+                            response.raise_for_status()
+
+                        st.success("Reply sent successfully!")
+
+                        # Clear the editor after successful sending
+                        st.session_state["reply_text"] = ""
+
+                    except requests.RequestException as error:
+                        st.error(f"Could not send reply: {error}")
+
+        else:
+            st.info("Select an email from the inbox.")
 
 
-            # The AI never sends automatically.
-            # The user can edit the draft before explicitly sending it.
-            if "draft_reply" in st.session_state:
-                edited_reply = st.text_area(
-                    "Review and edit reply",
-                    value=st.session_state[
-                        "draft_reply"
-                    ],
-                    height=250,
+# ==================================================
+# SEMANTIC SEARCH VIEW
+# ==================================================
+
+elif st.session_state["view"] == "search":
+
+    results = st.session_state["search_results"] or {}
+
+    # ChromaDB returns nested lists for query results.
+    # Extract documents and metadata for the first query.
+    documents = results.get("documents", [[]])[0]
+    metadatas = results.get("metadatas", [[]])[0]
+
+    # --------------------------------------------------
+    # LEFT COLUMN: SEARCH RESULTS
+    # --------------------------------------------------
+
+    with left_column:
+
+        st.subheader("Search Results")
+
+        if not documents:
+            st.info("No matching emails found.")
+
+        for index, (document, metadata) in enumerate(
+            zip(documents, metadatas)
+        ):
+
+            with st.container(border=True):
+
+                st.markdown(
+                    f"**{metadata.get('sender', 'Unknown sender')}**"
                 )
 
-                st.warning(
-                    "Review the reply before sending. "
-                    "Sending cannot be undone."
+                st.caption(metadata.get("subject", "No Subject"))
+
+                st.write(
+                    metadata.get("summary", document[:200])
                 )
 
+                # Select a search result for the right panel
                 if st.button(
-                    "Send Reply",
-                    type="primary",
+                    "Open",
+                    key=f"open_search_{index}",
                     use_container_width=True,
                 ):
-                    if not edited_reply.strip():
-                        st.warning(
-                            "Reply cannot be empty."
-                        )
+                    st.session_state["selected_search_index"] = index
 
-                    else:
-                        try:
-                            with st.spinner(
-                                "Sending reply..."
-                            ):
-                                response = requests.post(
-                                    f"{API_URL}/send-reply/"
-                                    f"{email['id']}",
-                                    params={
-                                        "reply_text":
-                                            edited_reply,
-                                    },
-                                    timeout=60,
-                                )
+    # --------------------------------------------------
+    # RIGHT COLUMN: SELECTED SEARCH RESULT
+    # --------------------------------------------------
 
-                            if response.ok:
-                                st.success(
-                                    "Reply sent successfully."
-                                )
+    with right_column:
 
-                                st.session_state.pop(
-                                    "draft_reply",
-                                    None,
-                                )
+        st.subheader("Message")
 
-                            else:
-                                st.error(
-                                    "Failed to send reply."
-                                )
+        selected_index = st.session_state.get(
+            "selected_search_index", 0
+        )
 
-                        except requests.RequestException:
-                            st.error(
-                                "Could not connect "
-                                "to backend."
-                            )
+        if documents and selected_index < len(documents):
+
+            metadata = metadatas[selected_index]
+
+            st.markdown(
+                f"**From:** {metadata.get('sender', '')}"
+            )
+
+            st.markdown(
+                f"**Subject:** {metadata.get('subject', '')}"
+            )
+
+            st.divider()
+
+            # Display the retrieved email document
+            st.write(documents[selected_index])
+
+            st.divider()
+
+            # Display analysis metadata stored in ChromaDB
+            st.subheader("AI Email Analysis")
+
+            st.markdown("**Summary**")
+            st.write(metadata.get("summary", "Not available"))
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+
+                st.markdown("**Urgency**")
+                st.write(metadata.get("urgency", "Not available"))
+
+                st.markdown("**Intent**")
+                st.write(metadata.get("intent", "Not available"))
+
+                st.markdown("**Topic**")
+                st.write(metadata.get("topic", "Not available"))
+
+            with col2:
+
+                st.markdown("**Sentiment**")
+                st.write(metadata.get("sentiment", "Not available"))
+
+                st.markdown("**Profanity Detection**")
+                st.write(metadata.get("profanity", "Not available"))
+
+                st.markdown("**Unsafe Content Detection**")
+                st.write(
+                    metadata.get("unsafe_content", "Not available")
+                )
+
+        else:
+            st.info("Select a search result.")
