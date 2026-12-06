@@ -342,57 +342,6 @@ replies, edit them, and send replies.
 The reply-generation endpoint streams plain text chunks using FastAPI's
 `StreamingResponse`.
 
-## Understanding the RAG Pipeline
-
-This project implements a basic RAG workflow directly in Python rather
-than relying on a RAG framework.
-
-1.  **Embedding:** The current email body is converted into a numerical
-    vector using Sentence Transformers.
-2.  **Retrieval:** ChromaDB searches for semantically similar historical
-    emails.
-3.  **Filtering and context preparation:** The implementation keeps a
-    small number of relevant results and limits their text length to
-    control prompt size.
-4.  **Augmentation:** The original email and retrieved historical
-    context are inserted into the reply prompt.
-5.  **Generation:** The Groq LLM uses the augmented prompt to generate a
-    reply.
-6.  **Streaming:** The generated response is yielded in chunks and
-    displayed by the frontend.
-
-The same embedding model is used for stored emails and search queries so
-that their vectors can be compared in the same vector space.
-
-## Data Storage and Privacy
-
--   ChromaDB uses a local persistent directory named `chroma_db`.
--   Email content and analysis metadata are stored locally in the vector
-    database.
--   Gmail access is performed using the configured OAuth credentials.
--   API keys, OAuth client secrets, and refresh tokens must remain in
-    the local `.env` file.
--   Do not commit `.env`, OAuth token files, virtual environments, or
-    local database contents to a public repository.
-
-Review `.gitignore` before committing to make sure sensitive files and
-local runtime data are excluded.
-
-## Current Scope and Limitations
-
--   The project is a learning-focused application, not a
-    production-grade multi-user email platform.
--   Gmail is the supported email provider.
--   The local ChromaDB collection is intended for the configured project
-    environment.
--   The RAG implementation retrieves a small number of similar
-    historical emails and uses simple distance filtering and text-length
-    limits.
--   Reply quality depends on the relevance and quality of the retrieved
-    emails and the LLM output. Review generated replies before sending.
--   The application currently uses a straightforward email-processing
-    and retrieval flow rather than a multi-agent architecture.
-
 ## Future Improvements
 
 Possible extensions include retrieval evaluation, improved filtering and
